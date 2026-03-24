@@ -1,6 +1,9 @@
 import sys
 import os
 import re
+import json
+import hashlib
+import datetime
 import requests
 from PyQt5 import QtWidgets, QtCore, QtGui
 from natsort import natsorted
@@ -8,9 +11,16 @@ from natsort import natsorted
 # --- Helpers ---
 VIDEO_EXTS = ('.mp4', '.mkv', '.avi', '.mov')
 
-
 def clean_name(name):
     return re.sub(r'[<>:"/\\|?*]', '', name)
+
+
+def compute_sha256(file_path):
+    sha256 = hashlib.sha256()
+    with open(file_path, 'rb') as f:
+        for chunk in iter(lambda: f.read(8192), b''):
+            sha256.update(chunk)
+    return sha256.hexdigest()
 
 
 def safe_rename(old_path, new_path):
@@ -23,12 +33,13 @@ def safe_rename(old_path, new_path):
         counter += 1
 
     os.rename(old_path, candidate)
+    return candidate
 
 
 def extract_season_episode(filename):
     patterns = [
-        (r'[sS](\d+)[eE](\d+)', 1.0),   # strong
-        (r'(\d+)[xX](\d+)', 0.9),       # strong
+        (r'[sS](\d+)[eE](\d+)', 1.0),
+        (r'(\d+)[xX](\d+)', 0.9),
     ]
 
     for p, score in patterns:
@@ -36,7 +47,6 @@ def extract_season_episode(filename):
         if match:
             return int(match.group(1)), int(match.group(2)), score
 
-    # fallback episode-only
     ep_match = re.search(r'[eE]p?(\d+)', filename)
     if ep_match:
         return None, int(ep_match.group(1)), 0.5
@@ -55,20 +65,35 @@ def get_episodes(show_id):
     return requests.get(url).json()
 
 
+def get_cast(show_id):
+    url = f"https://api.tvmaze.com/shows/{show_id}/cast"
+    try:
+        data = requests.get(url).json()
+        return [c['person']['name'] for c in data[:5]]
+    except:
+        return []
+
+
 class RenameApp(QtWidgets.QWidget):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("TV Show File Renamer")
-        self.resize(1000, 650)
-        self.setAcceptDrops(True)
+        self.resize(1100, 650)
 
         self.layout = QtWidgets.QVBoxLayout(self)
 
         # --- Search row ---
         search_layout = QtWidgets.QHBoxLayout()
+
+        self.search_label = QtWidgets.QLabel("Show Name:")
         self.search_box = QtWidgets.QLineEdit()
         self.search_btn = QtWidgets.QPushButton("Search")
+
+        self.search_box.returnPressed.connect(self.perform_search)
         self.search_btn.clicked.connect(self.perform_search)
+        self.search_btn.setStyleSheet("background-color: #007BFF; color: white; font-weight: bold;")
+
+        search_layout.addWidget(self.search_label)
         search_layout.addWidget(self.search_box)
         search_layout.addWidget(self.search_btn)
         self.layout.addLayout(search_layout)
@@ -77,63 +102,87 @@ class RenameApp(QtWidgets.QWidget):
         self.show_dropdown = QtWidgets.QComboBox()
         self.layout.addWidget(self.show_dropdown)
 
-        # --- Season dropdown ---
+        # --- Season row ---
+        season_layout = QtWidgets.QHBoxLayout()
+        self.season_label = QtWidgets.QLabel("Season:")
         self.season_dropdown = QtWidgets.QComboBox()
-        self.layout.addWidget(self.season_dropdown)
 
-        # --- Load files ---
-        self.load_btn = QtWidgets.QPushButton("Load Files")
-        self.load_btn.clicked.connect(self.load_files)
-        self.layout.addWidget(self.load_btn)
+        season_layout.addWidget(self.season_label)
+        season_layout.addWidget(self.season_dropdown)
+        self.layout.addLayout(season_layout)
+
+        # --- Load inputs ---
+        load_layout = QtWidgets.QHBoxLayout()
+
+        self.load_files_btn = QtWidgets.QPushButton("Load Files")
+        self.load_folder_btn = QtWidgets.QPushButton("Load Folder")
+
+        self.load_files_btn.clicked.connect(self.load_files_only)
+        self.load_folder_btn.clicked.connect(self.load_folder_recursive)
+
+        btn_style = "background-color: #007BFF; color: white; font-weight: bold;"
+        self.load_files_btn.setStyleSheet(btn_style)
+        self.load_folder_btn.setStyleSheet(btn_style)
+
+        load_layout.addWidget(self.load_files_btn)
+        load_layout.addWidget(self.load_folder_btn)
+        self.layout.addLayout(load_layout)
 
         # --- Table ---
-        self.table = QtWidgets.QTableWidget(0, 2)
-        self.table.setHorizontalHeaderLabels(["File", "Episode"])
+        self.table = QtWidgets.QTableWidget(0, 3)
+        self.table.setHorizontalHeaderLabels(["File", "Folder", "Episode"])
         self.layout.addWidget(self.table)
 
         # --- Rename button ---
         self.rename_btn = QtWidgets.QPushButton("Rename Files")
         self.rename_btn.clicked.connect(self.preview_rename)
+
+        self.restore_btn = QtWidgets.QPushButton("Restore from Log")
+        self.restore_btn.clicked.connect(self.restore_from_log)
+
         self.layout.addWidget(self.rename_btn)
+        self.layout.addWidget(self.restore_btn)
 
         self.shows = []
         self.episodes = []
         self.files = []
-
-    # --- Drag & Drop ---
-    def dragEnterEvent(self, event):
-        if event.mimeData().hasUrls():
-            event.accept()
-        else:
-            event.ignore()
-
-    def dropEvent(self, event):
-        paths = [url.toLocalFile() for url in event.mimeData().urls()]
-        paths = [p for p in paths if p.lower().endswith(VIDEO_EXTS)]
-        self.files = natsorted(paths)
-        self.populate_table()
+        self.base_folder = None
 
     def perform_search(self):
         query = self.search_box.text()
         results = search_shows(query)
 
+        self.show_dropdown.blockSignals(True)
         self.show_dropdown.clear()
         self.shows = results
+
+        self.show_dropdown.addItem("Select show...")
+        self.show_dropdown.model().item(0).setEnabled(False)
 
         for item in results:
             show = item['show']
             name = show['name']
-            premiered = show.get('premiered', 'Unknown')
-            self.show_dropdown.addItem(f"{name} ({premiered})")
+
+            premiered = show.get('premiered')
+            year = premiered.split('-')[0] if premiered else 'Unknown'
+
+            cast = get_cast(show['id'])
+            cast_str = ', '.join(cast) if cast else 'No cast info'
+
+            display = f"{name} ({year}) - {cast_str}"
+            self.show_dropdown.addItem(display)
+
+        self.show_dropdown.setCurrentIndex(0)
+        self.show_dropdown.blockSignals(False)
 
         self.show_dropdown.currentIndexChanged.connect(self.load_seasons)
 
     def load_seasons(self):
         index = self.show_dropdown.currentIndex()
-        if index < 0:
+        if index <= 0:
             return
 
-        show_id = self.shows[index]['show']['id']
+        show_id = self.shows[index - 1]['show']['id']
         self.episodes = get_episodes(show_id)
 
         seasons = sorted(set(ep['season'] for ep in self.episodes))
@@ -142,25 +191,43 @@ class RenameApp(QtWidgets.QWidget):
         for s in seasons:
             self.season_dropdown.addItem(f"Season {s}", s)
 
+        self.season_dropdown.setCurrentIndex(0)
         self.season_dropdown.currentIndexChanged.connect(self.populate_table)
 
-    def load_files(self):
+    def load_files_only(self):
         paths, _ = QtWidgets.QFileDialog.getOpenFileNames(self, "Select Files")
+        paths = [p for p in paths if p.lower().endswith(VIDEO_EXTS)]
 
-        if not paths:
-            folder = QtWidgets.QFileDialog.getExistingDirectory(self, "Select Folder")
-            if folder:
-                paths = [
-                    os.path.join(folder, f)
-                    for f in os.listdir(folder)
-                    if f.lower().endswith(VIDEO_EXTS)
-                ]
+        self.base_folder = None
+        self.files = natsorted(paths)
+        self.populate_table()
 
-        else:
-            paths = [p for p in paths if p.lower().endswith(VIDEO_EXTS)]
+    def load_folder_recursive(self):
+        folder = QtWidgets.QFileDialog.getExistingDirectory(self, "Select Folder")
+        if not folder:
+            return
+
+        self.base_folder = folder
+        paths = []
+
+        for root, _, files in os.walk(folder):
+            for f in files:
+                full = os.path.join(root, f)
+                if full.lower().endswith(VIDEO_EXTS):
+                    paths.append(full)
 
         self.files = natsorted(paths)
         self.populate_table()
+
+    def get_folder_display(self, file_path):
+        folder = os.path.dirname(file_path)
+        if self.base_folder:
+            try:
+                rel = os.path.relpath(folder, self.base_folder)
+                return rel if rel != '.' else os.path.basename(folder)
+            except:
+                return folder
+        return folder
 
     def populate_table(self):
         if not self.files or not self.episodes:
@@ -170,8 +237,13 @@ class RenameApp(QtWidgets.QWidget):
 
         for i, file in enumerate(self.files):
             filename = os.path.basename(file)
+            folder_display = self.get_folder_display(file)
+
             file_item = QtWidgets.QTableWidgetItem(filename)
+            folder_item = QtWidgets.QTableWidgetItem(folder_display)
+
             self.table.setItem(i, 0, file_item)
+            self.table.setItem(i, 1, folder_item)
 
             combo = QtWidgets.QComboBox()
 
@@ -197,22 +269,19 @@ class RenameApp(QtWidgets.QWidget):
             if not matched and i < len(eps):
                 combo.setCurrentIndex(i)
 
-            self.table.setCellWidget(i, 1, combo)
+            self.table.setCellWidget(i, 2, combo)
 
-            # --- Confidence coloring ---
             if confidence >= 0.9:
-                color = QtGui.QColor(200, 255, 200)  # green
+                color = QtGui.QColor(200, 255, 200)
             elif confidence >= 0.5:
-                color = QtGui.QColor(255, 255, 200)  # yellow
+                color = QtGui.QColor(255, 255, 200)
             else:
-                color = QtGui.QColor(255, 200, 200)  # red
+                color = QtGui.QColor(255, 200, 200)
 
             file_item.setBackground(color)
+            folder_item.setBackground(color)
 
-        # Warning for mismatch
-        total_eps = len(set((ep['season'], ep['number']) for ep in self.episodes))
-        if len(self.files) > total_eps:
-            QtWidgets.QMessageBox.warning(self, "Warning", "More files than available episodes. Check assignments.")
+        self.table.resizeColumnsToContents()
 
     def preview_rename(self):
         dialog = QtWidgets.QDialog(self)
@@ -223,13 +292,13 @@ class RenameApp(QtWidgets.QWidget):
         text.setReadOnly(True)
 
         index = self.show_dropdown.currentIndex()
-        show_name = clean_name(self.shows[index]['show']['name'])
+        show_name = clean_name(self.shows[index - 1]['show']['name'])
 
         preview_lines = []
 
         for i in range(self.table.rowCount()):
             file = self.files[i]
-            combo = self.table.cellWidget(i, 1)
+            combo = self.table.cellWidget(i, 2)
             ep = combo.currentData()
 
             season = ep['season']
@@ -257,11 +326,13 @@ class RenameApp(QtWidgets.QWidget):
 
     def perform_rename(self, dialog):
         index = self.show_dropdown.currentIndex()
-        show_name = clean_name(self.shows[index]['show']['name'])
+        show_name = clean_name(self.shows[index - 1]['show']['name'])
+
+        log_entries = []
 
         for i in range(self.table.rowCount()):
             old_path = self.files[i]
-            combo = self.table.cellWidget(i, 1)
+            combo = self.table.cellWidget(i, 2)
             ep = combo.currentData()
 
             season = ep['season']
@@ -271,14 +342,57 @@ class RenameApp(QtWidgets.QWidget):
             new_name = f"{show_name} - S{season:02d}E{number:02d} - {name}{os.path.splitext(old_path)[1]}"
             new_path = os.path.join(os.path.dirname(old_path), new_name)
 
-            safe_rename(old_path, new_path)
+            final_path = safe_rename(old_path, new_path)
+            sha256 = compute_sha256(final_path)
+
+            log_entries.append({
+                "original_path": old_path,
+                "new_path": final_path,
+                "original_name": os.path.basename(old_path),
+                "new_name": os.path.basename(final_path),
+                "sha256": sha256
+            })
+
+        # Write log file
+        timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+        log_name = f"rename_log_{timestamp}.json"
+
+        if self.base_folder:
+            log_path = os.path.join(self.base_folder, log_name)
+        else:
+            log_path = os.path.join(os.getcwd(), log_name)
+
+        with open(log_path, 'w', encoding='utf-8') as f:
+            json.dump(log_entries, f, indent=2)
 
         dialog.close()
-        QtWidgets.QMessageBox.information(self, "Done", "Files renamed successfully!")
+        QtWidgets.QMessageBox.information(self, "Done", f"Files renamed successfully!
+Log saved to:
+{log_path}")
 
+    def restore_from_log(self):
+        log_file, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Select Log File", filter="JSON Files (*.json)")
+        if not log_file:
+            return
 
-if __name__ == "__main__":
-    app = QtWidgets.QApplication(sys.argv)
-    window = RenameApp()
-    window.show()
-    sys.exit(app.exec_())
+        try:
+            with open(log_file, 'r', encoding='utf-8') as f:
+                entries = json.load(f)
+        except Exception as e:
+            QtWidgets.QMessageBox.critical(self, "Error", f"Failed to read log file:\n{e}")
+            return
+
+        errors = []
+        hash_mismatches = []
+
+        for entry in entries:
+            try:
+                current_path = entry.get("new_path")
+                original_path = entry.get("original_path")
+                expected_hash = entry.get("sha256")
+
+                if not current_path or not original_path:
+                    errors.append(f"Missing paths for entry: {entry}")
+                    continue
+
+                    
