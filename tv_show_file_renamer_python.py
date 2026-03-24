@@ -366,9 +366,7 @@ class RenameApp(QtWidgets.QWidget):
             json.dump(log_entries, f, indent=2)
 
         dialog.close()
-        QtWidgets.QMessageBox.information(self, "Done", f"Files renamed successfully!
-Log saved to:
-{log_path}")
+        QtWidgets.QMessageBox.information(self, "Done", f"Files renamed successfully!  Log saved to: {log_path}")
 
     def restore_from_log(self):
         log_file, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Select Log File", filter="JSON Files (*.json)")
@@ -395,4 +393,37 @@ Log saved to:
                     errors.append(f"Missing paths for entry: {entry}")
                     continue
 
-                    
+                if not os.path.exists(current_path):
+                    errors.append(f"File not found: {current_path}")
+                    continue
+
+                # Verify hash before restore
+                actual_hash = compute_sha256(current_path)
+                if expected_hash and actual_hash != expected_hash:
+                    hash_mismatches.append(f"Hash mismatch: {os.path.basename(current_path)}")
+                    continue
+
+                safe_rename(current_path, original_path)
+
+            except Exception as e:
+                errors.append(str(e))
+
+        messages = []
+
+        if hash_mismatches:
+            messages.append("Skipped due to hash mismatch: " + "".join(hash_mismatches[:10]))
+
+        if errors:
+            messages.append("Errors: " + " ".join(errors[:10]))
+
+        if messages:
+            QtWidgets.QMessageBox.warning(self, "Restore Completed with Issues", "".join(messages))
+        else:
+            QtWidgets.QMessageBox.information(self, "Restore Complete", "All files restored successfully!")
+
+
+if __name__ == "__main__":
+    app = QtWidgets.QApplication(sys.argv)
+    window = RenameApp()
+    window.show()
+    sys.exit(app.exec_())
