@@ -229,6 +229,61 @@ class RenameApp(QtWidgets.QWidget):
                 return folder
         return folder
 
+    def detect_disc_info(self, file_path):
+        folder = os.path.basename(os.path.dirname(file_path))
+        parent = os.path.dirname(os.path.dirname(file_path))
+
+        # Detect disc number (D1, Disc 2, etc.)
+        match = re.search(r'(?:disc|d)[\s_-]?(\d+)', folder, re.IGNORECASE)
+        if not match:
+            return None
+
+        disc_num = int(match.group(1))
+
+        # Scan sibling folders
+        try:
+            siblings = os.listdir(parent)
+        except:
+            return None
+
+        disc_map = {}
+
+        for sib in siblings:
+            m = re.search(r'(?:disc|d)[\s_-]?(\d+)', sib, re.IGNORECASE)
+            if m:
+                num = int(m.group(1))
+                full_path = os.path.join(parent, sib)
+
+                if os.path.isdir(full_path):
+                    files = [
+                        f for f in os.listdir(full_path)
+                        if f.lower().endswith(VIDEO_EXTS)
+                    ]
+                    disc_map[num] = len(files)
+
+        if not disc_map:
+            return None
+
+        # Calculate offset from previous discs
+        offset = sum(
+            disc_map[d] for d in sorted(disc_map.keys()) if d < disc_num
+        )
+
+        # Find index within current disc
+        current_folder = os.path.dirname(file_path)
+        current_files = [
+            f for f in os.listdir(current_folder)
+            if f.lower().endswith(VIDEO_EXTS)
+        ]
+        current_files = natsorted(current_files)
+
+        try:
+            index_in_disc = current_files.index(os.path.basename(file_path))
+        except ValueError:
+            return None
+
+        return offset + index_in_disc + 1
+
     def populate_table(self):
         if not self.files or not self.episodes:
             return
@@ -259,9 +314,18 @@ class RenameApp(QtWidgets.QWidget):
                 combo.addItem(f"S{ep['season']:02d}E{ep['number']:02d} - {ep['name']}", ep)
 
             matched = False
+            disc_guess = self.detect_disc_info(file)
+
             if detected_ep:
                 for idx, ep in enumerate(eps):
                     if ep['number'] == detected_ep:
+                        combo.setCurrentIndex(idx)
+                        matched = True
+                        break
+
+            if not matched and disc_guess:
+                for idx, ep in enumerate(eps):
+                    if ep['number'] == disc_guess:
                         combo.setCurrentIndex(idx)
                         matched = True
                         break
