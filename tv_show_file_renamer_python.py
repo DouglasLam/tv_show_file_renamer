@@ -82,6 +82,10 @@ class RenameApp(QtWidgets.QWidget):
 
         self.layout = QtWidgets.QVBoxLayout(self)
 
+        # Main split layout (table + side panel)
+        self.main_split = QtWidgets.QHBoxLayout()
+        self.layout.addLayout(self.main_split)
+
         # --- Search row ---
         search_layout = QtWidgets.QHBoxLayout()
 
@@ -129,9 +133,20 @@ class RenameApp(QtWidgets.QWidget):
         self.layout.addLayout(load_layout)
 
         # --- Table ---
-        self.table = QtWidgets.QTableWidget(0, 3)
-        self.table.setHorizontalHeaderLabels(["File", "Folder", "Episode"])
-        self.layout.addWidget(self.table)
+        self.table = QtWidgets.QTableWidget(0, 6)
+        self.table.setHorizontalHeaderLabels(["File", "Folder", "Size", "Episode", "New Name", "Rename"])
+        # Wrap table in left container
+        left_container = QtWidgets.QVBoxLayout()
+        left_container.addWidget(self.table)
+
+        # Right side info panel
+        self.info_panel = QtWidgets.QTextEdit()
+        self.info_panel.setReadOnly(True)
+        self.info_panel.setMinimumWidth(300)
+
+        # Add to split layout
+        self.main_split.addLayout(left_container, 3)
+        self.main_split.addWidget(self.info_panel, 1)
 
         # --- Rename button ---
         self.rename_btn = QtWidgets.QPushButton("Rename Files")
@@ -147,9 +162,14 @@ class RenameApp(QtWidgets.QWidget):
         self.episodes = []
         self.files = []
         self.base_folder = None
+        self.row_widgets = []
 
     def perform_search(self):
+        # Spinner effect
+        self.search_btn.setEnabled(False)
+        self.search_btn.setText("Searching...")
         query = self.search_box.text()
+        QtWidgets.QApplication.processEvents()
         results = search_shows(query)
 
         self.show_dropdown.blockSignals(True)
@@ -177,13 +197,22 @@ class RenameApp(QtWidgets.QWidget):
 
         self.show_dropdown.currentIndexChanged.connect(self.load_seasons)
 
+        # Restore button state
+        self.search_btn.setEnabled(True)
+        self.search_btn.setText("Search")
+
     def load_seasons(self):
+        # Clear side panel
+        self.info_panel.clear()
         index = self.show_dropdown.currentIndex()
         if index <= 0:
             return
 
         show_id = self.shows[index - 1]['show']['id']
         self.episodes = get_episodes(show_id)
+
+        # Build disc/folder summary
+        self.build_disc_summary()
 
         seasons = sorted(set(ep['season'] for ep in self.episodes))
         self.season_dropdown.clear()
@@ -193,6 +222,26 @@ class RenameApp(QtWidgets.QWidget):
 
         self.season_dropdown.setCurrentIndex(0)
         self.season_dropdown.currentIndexChanged.connect(self.populate_table)
+
+    def build_disc_summary(self):
+        if not self.files:
+            return
+
+        summary = {}
+
+        for file in self.files:
+            folder = os.path.dirname(file)
+            folder_name = os.path.basename(folder)
+
+            summary.setdefault(folder_name, []).append(file)
+
+        lines = []
+
+        for folder in sorted(summary.keys()):
+            files = summary[folder]
+            lines.append(f"{folder} ({len(files)} files)")
+
+        self.info_panel.setText("".join(lines))
 
     def load_files_only(self):
         paths, _ = QtWidgets.QFileDialog.getOpenFileNames(self, "Select Files")
@@ -229,66 +278,34 @@ class RenameApp(QtWidgets.QWidget):
                 return folder
         return folder
 
-    def detect_disc_info(self, file_path):
-        folder = os.path.basename(os.path.dirname(file_path))
-        parent = os.path.dirname(os.path.dirname(file_path))
+    def build_new_name(self, file, ep, show_name):
+        season = ep['season']
+        number = ep['number']
+        name = clean_name(ep['name'])
+        ext = os.path.splitext(file)[1]
 
-        # Detect disc number (D1, Disc 2, etc.)
-        match = re.search(r'(?:disc|d)[\s_-]?(\d+)', folder, re.IGNORECASE)
-        if not match:
+        return f"{show_name} - S{season:02d}E{number:02d} - {name}{ext}"
+
+    def get_rename_checkbox(self, row):
+        container = self.table.cellWidget(row, 4)
+        if not container:
             return None
+        return container.findChild(QtWidgets.QCheckBox)
 
-        disc_num = int(match.group(1))
+    def select_all_rename(self):
+        for row in self.row_widgets:
+            row["checkbox"].setChecked(True)
 
-        # Scan sibling folders
-        try:
-            siblings = os.listdir(parent)
-        except:
-            return None
-
-        disc_map = {}
-
-        for sib in siblings:
-            m = re.search(r'(?:disc|d)[\s_-]?(\d+)', sib, re.IGNORECASE)
-            if m:
-                num = int(m.group(1))
-                full_path = os.path.join(parent, sib)
-
-                if os.path.isdir(full_path):
-                    files = [
-                        f for f in os.listdir(full_path)
-                        if f.lower().endswith(VIDEO_EXTS)
-                    ]
-                    disc_map[num] = len(files)
-
-        if not disc_map:
-            return None
-
-        # Calculate offset from previous discs
-        offset = sum(
-            disc_map[d] for d in sorted(disc_map.keys()) if d < disc_num
-        )
-
-        # Find index within current disc
-        current_folder = os.path.dirname(file_path)
-        current_files = [
-            f for f in os.listdir(current_folder)
-            if f.lower().endswith(VIDEO_EXTS)
-        ]
-        current_files = natsorted(current_files)
-
-        try:
-            index_in_disc = current_files.index(os.path.basename(file_path))
-        except ValueError:
-            return None
-
-        return offset + index_in_disc + 1
+    def deselect_all_rename(self):
+        for row in self.row_widgets:
+            row["checkbox"].setChecked(False)
 
     def populate_table(self):
         if not self.files or not self.episodes:
             return
 
         self.table.setRowCount(len(self.files))
+        self.row_widgets = []  # reset
 
         for i, file in enumerate(self.files):
             filename = os.path.basename(file)
@@ -297,9 +314,21 @@ class RenameApp(QtWidgets.QWidget):
             file_item = QtWidgets.QTableWidgetItem(filename)
             folder_item = QtWidgets.QTableWidgetItem(folder_display)
 
+            # File size
+            try:
+                size_bytes = os.path.getsize(file)
+                size_mb = size_bytes / (1024 * 1024)
+                size_str = f"{size_mb:.2f} MB"
+            except:
+                size_str = "Unknown"
+
+            size_item = QtWidgets.QTableWidgetItem(size_str)
+
             self.table.setItem(i, 0, file_item)
             self.table.setItem(i, 1, folder_item)
+            self.table.setItem(i, 2, size_item)
 
+            # Episode dropdown
             combo = QtWidgets.QComboBox()
 
             detected_season, detected_ep, confidence = extract_season_episode(filename)
@@ -314,8 +343,6 @@ class RenameApp(QtWidgets.QWidget):
                 combo.addItem(f"S{ep['season']:02d}E{ep['number']:02d} - {ep['name']}", ep)
 
             matched = False
-            disc_guess = self.detect_disc_info(file)
-
             if detected_ep:
                 for idx, ep in enumerate(eps):
                     if ep['number'] == detected_ep:
@@ -323,18 +350,41 @@ class RenameApp(QtWidgets.QWidget):
                         matched = True
                         break
 
-            if not matched and disc_guess:
-                for idx, ep in enumerate(eps):
-                    if ep['number'] == disc_guess:
-                        combo.setCurrentIndex(idx)
-                        matched = True
-                        break
-
             if not matched and i < len(eps):
                 combo.setCurrentIndex(i)
 
-            self.table.setCellWidget(i, 2, combo)
+            self.table.setCellWidget(i, 3, combo)
 
+            # --- New Name column ---
+            new_name_item = QtWidgets.QTableWidgetItem("")
+            self.table.setItem(i, 4, new_name_item)
+
+            # Checkbox (now column 5)
+            checkbox = QtWidgets.QCheckBox()
+            checkbox.setChecked(True)
+
+            container = QtWidgets.QWidget()
+            layout = QtWidgets.QHBoxLayout(container)
+            layout.addWidget(checkbox)
+            layout.setAlignment(QtCore.Qt.AlignCenter)
+            layout.setContentsMargins(0, 0, 0, 0)
+
+            self.table.setCellWidget(i, 5, container)
+
+            # Store references ✅
+            row_data = {
+                "file": file,
+                "combo": combo,
+                "checkbox": checkbox,
+                "new_name_item": new_name_item
+            }
+            self.row_widgets.append(row_data)
+
+            combo.currentIndexChanged.connect(
+                lambda _, r=row_data: self.update_new_name_for_row(r)
+            )
+
+            # Color coding
             if confidence >= 0.9:
                 color = QtGui.QColor(200, 255, 200)
             elif confidence >= 0.5:
@@ -346,6 +396,8 @@ class RenameApp(QtWidgets.QWidget):
             folder_item.setBackground(color)
 
         self.table.resizeColumnsToContents()
+        for row in self.row_widgets:
+            self.update_new_name_for_row(row)            
 
     def preview_rename(self):
         dialog = QtWidgets.QDialog(self)
@@ -360,16 +412,12 @@ class RenameApp(QtWidgets.QWidget):
 
         preview_lines = []
 
-        for i in range(self.table.rowCount()):
-            file = self.files[i]
-            combo = self.table.cellWidget(i, 2)
-            ep = combo.currentData()
+        for row in self.row_widgets:
+            if not row["checkbox"].isChecked():
+                continue
+            file = row["file"]
+            new_name = row["new_name_item"].text()
 
-            season = ep['season']
-            number = ep['number']
-            name = clean_name(ep['name'])
-
-            new_name = f"{show_name} - S{season:02d}E{number:02d} - {name}{os.path.splitext(file)[1]}"
             preview_lines.append(f"{os.path.basename(file)} -> {new_name}")
 
         text.setText("\n".join(preview_lines))
@@ -394,16 +442,18 @@ class RenameApp(QtWidgets.QWidget):
 
         log_entries = []
 
-        for i in range(self.table.rowCount()):
-            old_path = self.files[i]
-            combo = self.table.cellWidget(i, 2)
-            ep = combo.currentData()
+        for row in self.row_widgets:
+            if not row["checkbox"].isChecked():
+                continue
+
+            old_path = row["file"]
+            ep = row["combo"].currentData()
 
             season = ep['season']
             number = ep['number']
             name = clean_name(ep['name'])
 
-            new_name = f"{show_name} - S{season:02d}E{number:02d} - {name}{os.path.splitext(old_path)[1]}"
+            new_name = row["new_name_item"].text()
             new_path = os.path.join(os.path.dirname(old_path), new_name)
 
             final_path = safe_rename(old_path, new_path)
@@ -430,7 +480,7 @@ class RenameApp(QtWidgets.QWidget):
             json.dump(log_entries, f, indent=2)
 
         dialog.close()
-        QtWidgets.QMessageBox.information(self, "Done", f"Files renamed successfully!  Log saved to: {log_path}")
+        QtWidgets.QMessageBox.information(self, "Done", f"Files renamed successfully!Log saved to:{log_path}")
 
     def restore_from_log(self):
         log_file, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Select Log File", filter="JSON Files (*.json)")
@@ -441,7 +491,7 @@ class RenameApp(QtWidgets.QWidget):
             with open(log_file, 'r', encoding='utf-8') as f:
                 entries = json.load(f)
         except Exception as e:
-            QtWidgets.QMessageBox.critical(self, "Error", f"Failed to read log file:\n{e}")
+            QtWidgets.QMessageBox.critical(self, "Error", f"Failed to read log file:{e}")
             return
 
         errors = []
@@ -475,16 +525,29 @@ class RenameApp(QtWidgets.QWidget):
         messages = []
 
         if hash_mismatches:
-            messages.append("Skipped due to hash mismatch: " + "".join(hash_mismatches[:10]))
+            messages.append("Skipped due to hash mismatch:" + "".join(hash_mismatches[:10]))
 
         if errors:
-            messages.append("Errors: " + " ".join(errors[:10]))
+            messages.append("Errors:" + "".join(errors[:10]))
 
         if messages:
             QtWidgets.QMessageBox.warning(self, "Restore Completed with Issues", "".join(messages))
         else:
             QtWidgets.QMessageBox.information(self, "Restore Complete", "All files restored successfully!")
 
+    def update_new_name_for_row(self, row_data):
+        index = self.show_dropdown.currentIndex()
+        if index <= 0:
+            return
+
+        show_name = clean_name(self.shows[index - 1]['show']['name'])
+        ep = row_data["combo"].currentData()
+
+        if not ep:
+            return
+
+        new_name = self.build_new_name(row_data["file"], ep, show_name)
+        row_data["new_name_item"].setText(new_name)
 
 if __name__ == "__main__":
     app = QtWidgets.QApplication(sys.argv)
