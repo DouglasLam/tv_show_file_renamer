@@ -14,14 +14,22 @@ VIDEO_EXTS = ('.mp4', '.mkv', '.avi', '.mov')
 def clean_name(name):
     return re.sub(r'[<>:"/\\|?*]', '', name)
 
-
-def compute_sha1(file_path):
+def compute_fast_hash(file_path, chunk_size=1024 * 1024):
     sha1 = hashlib.sha1()
-    with open(file_path, 'rb') as f:
-        for chunk in iter(lambda: f.read(8192), b''):
-            sha1.update(chunk)
-    return sha1.hexdigest()
+    file_size = os.path.getsize(file_path)
 
+    with open(file_path, 'rb') as f:
+        # First chunk
+        first_chunk = f.read(chunk_size)
+        sha1.update(first_chunk)
+
+        # Last chunk (if file is large enough)
+        if file_size > chunk_size:
+            f.seek(max(file_size - chunk_size, 0))
+            last_chunk = f.read(chunk_size)
+            sha1.update(last_chunk)
+
+    return sha1.hexdigest()
 
 def safe_rename(old_path, new_path):
     base, ext = os.path.splitext(new_path)
@@ -163,6 +171,8 @@ class RenameApp(QtWidgets.QWidget):
         self.files = []
         self.base_folder = None
         self.row_widgets = []
+
+        self.cancel_requested = False
 
     def perform_search(self):
         # Spinner effect
@@ -434,6 +444,10 @@ class RenameApp(QtWidgets.QWidget):
         text = QtWidgets.QTextEdit()
         text.setReadOnly(True)
 
+        progress = QtWidgets.QProgressBar()
+        progress.setValue(0)
+        layout.addWidget(progress)
+
         index = self.show_dropdown.currentIndex()
         show_name = clean_name(self.shows[index - 1]['show']['name'])
 
@@ -452,27 +466,47 @@ class RenameApp(QtWidgets.QWidget):
 
         btn_layout = QtWidgets.QHBoxLayout()
         cancel = QtWidgets.QPushButton("Cancel")
-        confirm = QtWidgets.QPushButton("Perform Rename")
+        confirm = QtWidgets.QPushButton("Start Rename")
+        stop_btn = QtWidgets.QPushButton("Stop")
+        stop_btn.setEnabled(False)        
 
         cancel.clicked.connect(dialog.close)
-        confirm.clicked.connect(lambda: self.perform_rename(dialog, text))
+        confirm.clicked.connect(lambda: self.perform_rename(dialog, text, progress, stop_btn))
+        stop_btn.clicked.connect(self.request_cancel)
+
 
         btn_layout.addWidget(cancel)
         btn_layout.addWidget(confirm)
+        btn_layout.addWidget(stop_btn)
         layout.addLayout(btn_layout)
 
         dialog.exec_()
 
-    def perform_rename(self, dialog, text):
+    def request_cancel(self):
+        self.cancel_requested = True
+
+    def perform_rename(self, dialog, text, progress, stop_btn):
+        self.cancel_requested = False
+        stop_btn.setEnabled(True)
+
         index = self.show_dropdown.currentIndex()
         show_name = clean_name(self.shows[index - 1]['show']['name'])
 
         log_entries = []
 
+        rows_to_process = [r for r in self.row_widgets if r["checkbox"].isChecked()]
+        total = len(rows_to_process)
 
-        for row in self.row_widgets:
-            if not row["checkbox"].isChecked():
-                continue
+        if total == 0:
+            QtWidgets.QMessageBox.warning(self, "Nothing to do", "No files selected.")
+            return
+
+        progress.setMaximum(total)
+
+        for i, row in enumerate(rows_to_process, start=1):
+            if self.cancel_requested:
+                text.append("⚠ Operation cancelled by user.")
+                break
 
             old_path = row["file"]
             new_name = row["new_name_item"].text()
@@ -481,8 +515,8 @@ class RenameApp(QtWidgets.QWidget):
             try:
                 final_path = safe_rename(old_path, new_path)
 
-                # 🔁 SHA1 instead of SHA256
-                sha1 = compute_sha1(final_path)
+                # 🚀 Fast hash
+                sha1 = compute_fast_hash(final_path)
 
                 log_entries.append({
                     "original_path": old_path,
@@ -492,27 +526,33 @@ class RenameApp(QtWidgets.QWidget):
                     "sha1": sha1
                 })
 
-                # ✅ Live UI update
                 text.append(f"✔ Renamed: {os.path.basename(old_path)}")
+
             except Exception as e:
                 text.append(f"✖ Failed: {os.path.basename(old_path)} ({e})")
 
-            QtWidgets.QApplication.processEvents()  # 👈 forces UI refresh
+            progress.setValue(i)
+            QtWidgets.QApplication.processEvents()
 
-        # Write log file
-        timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-        log_name = f"rename_log_{timestamp}.json"
+        stop_btn.setEnabled(False)
 
-        if self.base_folder:
-            log_path = os.path.join(self.base_folder, log_name)
-        else:
-            log_path = os.path.join(os.getcwd(), log_name)
+        # Save log only if something happened
+        if log_entries:
+            timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+            log_name = f"rename_log_{timestamp}.json"
 
-        with open(log_path, 'w', encoding='utf-8') as f:
-            json.dump(log_entries, f, indent=2)
+            if self.base_folder:
+                log_path = os.path.join(self.base_folder, log_name)
+            else:
+                log_path = os.path.join(os.getcwd(), log_name)
 
-        dialog.close()
-        QtWidgets.QMessageBox.information(self, "Done", f"Files renamed successfully!Log saved to:{log_path}")
+            with open(log_path, 'w', encoding='utf-8') as f:
+                json.dump(log_entries, f, indent=2)
+
+            text.append(f"\n📄 Log saved to: {log_path}")
+
+        if not self.cancel_requested:
+            QtWidgets.QMessageBox.information(self, "Done", "Rename process completed.")
 
     def restore_from_log(self):
         log_file, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Select Log File", filter="JSON Files (*.json)")
@@ -544,7 +584,7 @@ class RenameApp(QtWidgets.QWidget):
                     continue
 
                 # Verify hash before restore
-                actual_hash = compute_sha1(current_path)
+                actual_hash = compute_fast_hash(current_path)
                 if expected_hash and actual_hash != expected_hash:
                     hash_mismatches.append(f"Hash mismatch: {os.path.basename(current_path)}")
                     continue
