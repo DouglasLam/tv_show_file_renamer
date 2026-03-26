@@ -15,12 +15,12 @@ def clean_name(name):
     return re.sub(r'[<>:"/\\|?*]', '', name)
 
 
-def compute_sha256(file_path):
-    sha256 = hashlib.sha256()
+def compute_sha1(file_path):
+    sha1 = hashlib.sha1()
     with open(file_path, 'rb') as f:
         for chunk in iter(lambda: f.read(8192), b''):
-            sha256.update(chunk)
-    return sha256.hexdigest()
+            sha1.update(chunk)
+    return sha1.hexdigest()
 
 
 def safe_rename(old_path, new_path):
@@ -428,6 +428,7 @@ class RenameApp(QtWidgets.QWidget):
     def preview_rename(self):
         dialog = QtWidgets.QDialog(self)
         dialog.setWindowTitle("Preview Rename")
+        dialog.resize(900, 600)
         layout = QtWidgets.QVBoxLayout(dialog)
 
         text = QtWidgets.QTextEdit()
@@ -454,7 +455,7 @@ class RenameApp(QtWidgets.QWidget):
         confirm = QtWidgets.QPushButton("Perform Rename")
 
         cancel.clicked.connect(dialog.close)
-        confirm.clicked.connect(lambda: self.perform_rename(dialog))
+        confirm.clicked.connect(lambda: self.perform_rename(dialog, text))
 
         btn_layout.addWidget(cancel)
         btn_layout.addWidget(confirm)
@@ -462,37 +463,41 @@ class RenameApp(QtWidgets.QWidget):
 
         dialog.exec_()
 
-    def perform_rename(self, dialog):
+    def perform_rename(self, dialog, text):
         index = self.show_dropdown.currentIndex()
         show_name = clean_name(self.shows[index - 1]['show']['name'])
 
         log_entries = []
+
 
         for row in self.row_widgets:
             if not row["checkbox"].isChecked():
                 continue
 
             old_path = row["file"]
-            ep = row["combo"].currentData()
-
-            season = ep['season']
-            number = ep['number']
-            name = clean_name(ep['name'])
-
             new_name = row["new_name_item"].text()
             new_path = os.path.join(os.path.dirname(old_path), new_name)
 
-            final_path = safe_rename(old_path, new_path)
-            # sha256 = compute_sha256(final_path)
-            sha256 = "asdf1234"
+            try:
+                final_path = safe_rename(old_path, new_path)
 
-            log_entries.append({
-                "original_path": old_path,
-                "new_path": final_path,
-                "original_name": os.path.basename(old_path),
-                "new_name": os.path.basename(final_path),
-                "sha256": sha256
-            })
+                # 🔁 SHA1 instead of SHA256
+                sha1 = compute_sha1(final_path)
+
+                log_entries.append({
+                    "original_path": old_path,
+                    "new_path": final_path,
+                    "original_name": os.path.basename(old_path),
+                    "new_name": os.path.basename(final_path),
+                    "sha1": sha1
+                })
+
+                # ✅ Live UI update
+                text.append(f"✔ Renamed: {os.path.basename(old_path)}")
+            except Exception as e:
+                text.append(f"✖ Failed: {os.path.basename(old_path)} ({e})")
+
+            QtWidgets.QApplication.processEvents()  # 👈 forces UI refresh
 
         # Write log file
         timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -528,7 +533,7 @@ class RenameApp(QtWidgets.QWidget):
             try:
                 current_path = entry.get("new_path")
                 original_path = entry.get("original_path")
-                expected_hash = entry.get("sha256")
+                expected_hash = entry.get("sha1")
 
                 if not current_path or not original_path:
                     errors.append(f"Missing paths for entry: {entry}")
@@ -539,7 +544,7 @@ class RenameApp(QtWidgets.QWidget):
                     continue
 
                 # Verify hash before restore
-                actual_hash = compute_sha256(current_path)
+                actual_hash = compute_sha1(current_path)
                 if expected_hash and actual_hash != expected_hash:
                     hash_mismatches.append(f"Hash mismatch: {os.path.basename(current_path)}")
                     continue
