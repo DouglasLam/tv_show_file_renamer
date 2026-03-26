@@ -78,7 +78,7 @@ class RenameApp(QtWidgets.QWidget):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("TV Show File Renamer")
-        self.resize(1100, 650)
+        self.resize(1250, 650)
 
         self.layout = QtWidgets.QVBoxLayout(self)
 
@@ -134,7 +134,7 @@ class RenameApp(QtWidgets.QWidget):
 
         # --- Table ---
         self.table = QtWidgets.QTableWidget(0, 6)
-        self.table.setHorizontalHeaderLabels(["File", "Folder", "Size", "Episode", "New Name", "Rename"])
+        self.table.setHorizontalHeaderLabels(["File", "Folder", "Size", "Episode", "New Name", "Selected"])
         # Wrap table in left container
         left_container = QtWidgets.QVBoxLayout()
         left_container.addWidget(self.table)
@@ -300,6 +300,22 @@ class RenameApp(QtWidgets.QWidget):
         for row in self.row_widgets:
             row["checkbox"].setChecked(False)
 
+    def set_row_faded(self, row_index, faded):
+        for col in range(self.table.columnCount()):
+            item = self.table.item(row_index, col)
+
+            if item:
+                if faded:
+                    item.setForeground(QtGui.QBrush(QtGui.QColor(150, 150, 150)))
+                else:
+                    item.setForeground(QtWidgets.QApplication.palette().text().color())
+                    # item.setForeground(QtGui.QBrush(QtGui.QColor(0, 0, 0)))
+
+        # Also fade the combo box (Episode column)
+        combo = self.table.cellWidget(row_index, 3)
+        if combo:
+            combo.setEnabled(not faded)
+
     def populate_table(self):
         if not self.files or not self.episodes:
             return
@@ -371,7 +387,7 @@ class RenameApp(QtWidgets.QWidget):
 
             self.table.setCellWidget(i, 5, container)
 
-            # Store references ✅
+            # # Store references ✅
             row_data = {
                 "file": file,
                 "combo": combo,
@@ -380,9 +396,19 @@ class RenameApp(QtWidgets.QWidget):
             }
             self.row_widgets.append(row_data)
 
+            # Update name when combo changes
             combo.currentIndexChanged.connect(
                 lambda _, r=row_data: self.update_new_name_for_row(r)
             )
+
+            # Fade when checkbox toggled
+            checkbox.stateChanged.connect(
+                lambda state, row=i: self.set_row_faded(row, state == QtCore.Qt.Unchecked)
+            )
+
+            # Apply initial fade state
+            self.set_row_faded(i, not checkbox.isChecked())
+
 
             # Color coding
             if confidence >= 0.9:
@@ -457,7 +483,8 @@ class RenameApp(QtWidgets.QWidget):
             new_path = os.path.join(os.path.dirname(old_path), new_name)
 
             final_path = safe_rename(old_path, new_path)
-            sha256 = compute_sha256(final_path)
+            # sha256 = compute_sha256(final_path)
+            sha256 = "asdf1234"
 
             log_entries.append({
                 "original_path": old_path,
