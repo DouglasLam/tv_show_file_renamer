@@ -124,7 +124,11 @@ class RenameApp(QtWidgets.QWidget):
         self.layout.addLayout(season_layout)
 
         # --- Load inputs ---
-        load_layout = QtWidgets.QHBoxLayout()
+        button_height = 40
+
+        load_layout = QtWidgets.QVBoxLayout()
+        load_layout.setSpacing(6)
+        load_layout.setContentsMargins(0, 0, 0, 0)
 
         self.load_files_btn = QtWidgets.QPushButton("Load Files")
         self.load_folder_btn = QtWidgets.QPushButton("Load Folder")
@@ -136,9 +140,36 @@ class RenameApp(QtWidgets.QWidget):
         self.load_files_btn.setStyleSheet(btn_style)
         self.load_folder_btn.setStyleSheet(btn_style)
 
+        self.load_files_btn.setFixedHeight(button_height)
+        self.load_folder_btn.setFixedHeight(button_height)
+        self.load_files_btn.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
+        self.load_folder_btn.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
+
         load_layout.addWidget(self.load_files_btn)
         load_layout.addWidget(self.load_folder_btn)
-        self.layout.addLayout(load_layout)
+
+        # --- Bottom buttons layout ---
+        bottom_layout = QtWidgets.QHBoxLayout()
+        bottom_layout.setContentsMargins(0, 0, 0, 0)
+        bottom_layout.setSpacing(12)
+        bottom_layout.addLayout(load_layout)
+
+        self.rename_btn = QtWidgets.QPushButton("Rename Files")
+        self.rename_btn.clicked.connect(self.preview_rename)
+        self.rename_btn.setStyleSheet("background-color: #28a745; color: white; font-weight: bold;")
+        self.rename_btn.setFixedHeight(button_height * 2 + load_layout.spacing())
+        self.rename_btn.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
+
+        bottom_layout.addWidget(self.rename_btn)
+
+        self.restore_btn = QtWidgets.QPushButton("Restore from Log")
+        self.restore_btn.clicked.connect(self.restore_from_log)
+        self.restore_btn.setFixedHeight(button_height * 2 + load_layout.spacing())
+        self.restore_btn.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
+
+        bottom_layout.addWidget(self.restore_btn)
+
+        self.layout.addLayout(bottom_layout)
 
         # --- Table ---
         self.table = QtWidgets.QTableWidget(0, 6)
@@ -156,15 +187,7 @@ class RenameApp(QtWidgets.QWidget):
         self.main_split.addLayout(left_container, 3)
         self.main_split.addWidget(self.info_panel, 1)
 
-        # --- Rename button ---
-        self.rename_btn = QtWidgets.QPushButton("Rename Files")
-        self.rename_btn.clicked.connect(self.preview_rename)
 
-        self.restore_btn = QtWidgets.QPushButton("Restore from Log")
-        self.restore_btn.clicked.connect(self.restore_from_log)
-
-        self.layout.addWidget(self.rename_btn)
-        self.layout.addWidget(self.restore_btn)
 
         self.shows = []
         self.episodes = []
@@ -606,6 +629,17 @@ class RenameApp(QtWidgets.QWidget):
             QtWidgets.QMessageBox.warning(self, "Restore Completed with Issues", "".join(messages))
         else:
             QtWidgets.QMessageBox.information(self, "Restore Complete", "All files restored successfully!")
+
+        # Reload file list from folder after restore
+        if self.base_folder:
+            paths = []
+            for root, _, files in os.walk(self.base_folder):
+                for f in files:
+                    full = os.path.join(root, f)
+                    if full.lower().endswith(VIDEO_EXTS):
+                        paths.append(full)
+            self.files = natsorted(paths)
+            self.populate_table()
 
     def update_new_name_for_row(self, row_data):
         index = self.show_dropdown.currentIndex()
